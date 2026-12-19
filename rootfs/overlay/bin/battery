@@ -1,0 +1,3 @@
+#!/bin/sh
+# Battery percent from APM (no /sys/class/power_supply on this board).
+awk '{for(i=1;i<=NF;i++) if($i ~ /%/) {print $i; exit}}' /proc/apm 2>/dev/null

@@ -79,7 +79,8 @@ overlay before building.
 - Calendar/Address previous/next tmux window, Mail new window,
   OK paste, Menu tmux prefix, Cancel Esc
 
-Run `term` for yaft+tmux, `music` for the demo tune,
+Run `term` for yaft+tmux (status bar shows APM battery percent
+and clock, refreshed every 30s), `music` for the demo tune,
 `wifiup` to (re)connect WiFi and start sshd.
 
 ## Credits
