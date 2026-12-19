@@ -1,17 +1,32 @@
 #!/bin/sh
 # BusyBox udhcpc default script for SL-7500C.
+# Explicit PATH + absolute ip: udhcpc may run with a minimal env, and
+# ip lives in /sbin (not /bin). Log every event to /tmp/udhcpc.log so
+# a bound-but-no-IP failure leaves evidence (chain11a, 2026-12-19).
+PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export PATH
+IP=/sbin/ip
+[ -x "$IP" ] || IP=ip
+exec >>/tmp/udhcpc.log 2>&1
+echo "udhcpc-script $1 interface=$interface ip=$ip mask=$mask subnet=$subnet broadcast=$broadcast router=$router dns=$dns"
 case "$1" in
     deconfig)
-        ip addr flush dev "$interface"
-        ip link set "$interface" up
+        $IP addr flush dev "$interface"
+        $IP link set "$interface" up
         ;;
     renew|bound)
-        ip addr flush dev "$interface"
-        ip addr add "$ip/${mask:-24}" dev "$interface"
+        $IP addr flush dev "$interface"
+        # $mask is prefix length (udhcpc popcount of subnet), $subnet dotted.
+        if [ -n "$broadcast" ]; then
+            $IP addr add "$ip/${mask:-24}" broadcast "$broadcast" dev "$interface" ||             /sbin/ifconfig "$interface" "$ip" netmask "${subnet:-255.255.255.0}" broadcast "$broadcast" up
+        else
+            $IP addr add "$ip/${mask:-24}" dev "$interface" ||             /sbin/ifconfig "$interface" "$ip" netmask "${subnet:-255.255.255.0}" up
+        fi
+        echo "udhcpc-script after add:"; $IP addr show dev "$interface"
         if [ -n "$router" ]; then
-            ip route del default 2>/dev/null
+            $IP route del default 2>/dev/null
             for r in $router; do
-                ip route add default via "$r" dev "$interface"
+                $IP route add default via "$r" dev "$interface"
             done
         fi
         if [ -n "$dns" ]; then
