@@ -1,0 +1,8 @@
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export HOME=/root
+export USER=root
+export LOGNAME=root
+export SHELL=/bin/sh
+export TZ=Asia/Hong_Kong
+export TERM=${TERM:-linux}
+PS1='sl7500c# '

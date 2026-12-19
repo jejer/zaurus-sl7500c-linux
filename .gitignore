@@ -1,0 +1,12 @@
+*.tar.xz
+*.tar.gz
+*.cpio.gz
+zImage
+initramfs.cpio.gz
+build/
+output/
+*.o
+*.bin
+symbol_sp24t_*
+wifi.conf
+authorized_keys.local

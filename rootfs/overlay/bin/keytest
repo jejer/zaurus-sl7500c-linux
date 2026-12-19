@@ -1,0 +1,8 @@
+#!/bin/sh
+# keytest: print console keycodes for photo回传. No dash in name.
+echo "keytest: press keys one by one, photograph this screen."
+echo "Order: ;  '  /  then Fn+7  Fn+P  then Q as reference."
+echo "Wait 10s after last key, or Ctrl-C (Fn+X then Fn+C is not it;"
+echo "use Fn+; + c for Ctrl-C) to stop."
+echo "showkey output follows (keycode press/release):"
+exec showkey

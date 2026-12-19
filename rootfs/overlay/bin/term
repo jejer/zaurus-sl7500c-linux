@@ -1,0 +1,33 @@
+#!/bin/sh
+# term: framebuffer terminal (yaft) + tmux + bash.
+# Font size: Fn+1 zoom out / Fn+2 zoom in (fnkeys daemon), 5 levels
+#   0 = 8x16  80x30   1 = 10x20 64x24   2 = 12x24 53x20
+#   3 = 14x28 45x17   4 = 16x32 40x15
+# Zoom restarts yaft only; the tmux session survives.
+# Exit: detach tmux (Menu d) then exit shell, or Menu :kill-session
+export TERM=yaft-256color
+export HOME=/root
+export TZ=Asia/Hong_Kong
+# tmux refuses to start without a UTF-8 locale; C.utf8 ships in
+# /usr/lib/locale (no other locale data in this rootfs).
+export LANG=C.utf8 LC_ALL=C.utf8
+while :; do
+    level=$(cat /tmp/term-font-level 2>/dev/null)
+    case "$level" in
+        1) YAFT=yaft-10x20 ;;
+        2) YAFT=yaft-12x24 ;;
+        3) YAFT=yaft-14x28 ;;
+        4) YAFT=yaft-16x32 ;;
+        *) YAFT=yaft ;;
+    esac
+    rm -f /tmp/term-zoom-restart
+    # yaft does VT/KD ioctls, tcgetattr and writes on STDIN, so stdin
+    # must be the VT opened read-write. A plain background job gets
+    # stdin redirected to /dev/null by sh (no job control), and a
+    # plain < redirect is O_RDONLY (write -> EBADF); use <> on tty1.
+    "$YAFT" /bin/tmux new-session -A -s main 0<>/dev/tty1 >/dev/tty1 2>&1 &
+    echo $! > /tmp/yaft.pid
+    wait $!
+    rm -f /tmp/yaft.pid
+    [ -f /tmp/term-zoom-restart ] || break
+done

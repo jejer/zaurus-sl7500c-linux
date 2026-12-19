@@ -1,0 +1,139 @@
+#!/bin/sh
+# log2sd - save boot log to SD card. No hyphen in the name on purpose:
+# it must be typeable even if the Fn symbol layer is broken.
+PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export PATH
+
+mount -t proc proc /proc 2>/dev/null
+mount -t sysfs sysfs /sys 2>/dev/null
+mount -t devtmpfs devtmpfs /dev 2>/dev/null
+mkdir -p /mnt/sd /tmp
+
+LOG=/tmp/boot-log.txt
+ERR=/tmp/log2sd.err
+: > "$ERR"
+
+{
+    echo "===== SL-7500C boot log ====="
+    echo "--- uname ---"; uname -a 2>&1
+    echo "--- uptime ---"; cat /proc/uptime 2>&1
+    echo "--- cmdline ---"; cat /proc/cmdline 2>&1
+    echo "--- dmesg ---"; dmesg 2>&1
+    echo "--- mounts ---"; cat /proc/mounts 2>&1
+    echo "--- partitions ---"; cat /proc/partitions 2>&1
+    echo "--- mtd ---"; cat /proc/mtd 2>&1
+    echo "--- fb ---"; cat /proc/fb 2>&1
+    echo "--- interrupts ---"; cat /proc/interrupts 2>&1
+    echo "--- meminfo ---"; cat /proc/meminfo 2>&1
+    echo "--- cpuinfo ---"; cat /proc/cpuinfo 2>&1
+    echo "--- input devices ---"; cat /proc/bus/input/devices 2>&1
+    echo "--- dev mmc ---"; ls -l /dev/mmc* 2>&1
+    echo "--- dev sd ---"; ls -l /dev/sd* 2>&1
+    echo "--- spi devices ---"; ls -l /sys/bus/spi/devices/ 2>&1
+    echo "--- asound cards ---"; cat /proc/asound/cards 2>&1
+    echo "--- pcmcia devices ---"; ls -l /sys/bus/pcmcia/devices/ 2>&1
+    echo "--- net dev ---"; cat /proc/net/dev 2>&1
+    echo "--- lsmod ---"; lsmod 2>&1
+    echo "===== end of boot log ====="
+} > "$LOG" 2>&1
+
+# Wait up to 30s for an SD partition to appear. Break early once a
+# partition node exists; if only the whole-disk node shows up, give
+# partition scanning a few more seconds before trying it.
+i=0
+while [ $i -lt 30 ]; do
+    for d in /dev/mmcblk[0-9]p[0-9]*; do
+        [ -b "$d" ] && break 2
+    done
+    if [ $i -ge 5 ]; then
+        for d in /dev/mmcblk[0-9]; do
+            [ -b "$d" ] && break 2
+        done
+    fi
+    sleep 1
+    i=$((i + 1))
+done
+
+saved=""
+# Partitions first, then whole disk, then CF (sd) as a fallback.
+for dev in /dev/mmcblk[0-9]p[0-9]* /dev/mmcblk[0-9] /dev/sd[a-z][0-9]* /dev/sd[a-z]; do
+    [ -b "$dev" ] || continue
+    echo "trying $dev" >> "$ERR"
+    if mount -o rw "$dev" /mnt/sd 2>>"$ERR"; then
+        ok=0
+        {
+            echo ""
+            echo "########## boot at uptime $(cat /proc/uptime 2>/dev/null) via $dev ##########"
+            cat "$LOG"
+            echo "--- log2sd attempts ---"
+            cat "$ERR"
+        } >> /mnt/sd/boot-log.txt 2>>"$ERR" && ok=1
+        if [ -d /mnt/sd/boot ]; then
+            {
+                echo ""
+                echo "########## boot at uptime $(cat /proc/uptime 2>/dev/null) via $dev ##########"
+                cat "$LOG"
+            } >> /mnt/sd/boot/boot-log.txt 2>>"$ERR"
+        fi
+        # Symbol LA-4137 firmware is extraction-only (not in
+        # linux-firmware); if user put the files on the SD card,
+        # copy them where spectrum_cs request_firmware() looks.
+        for fw in symbol_sp24t_prim_fw symbol_sp24t_sec_fw; do
+            for src in /mnt/sd/$fw /mnt/sd/firmware/$fw; do
+                if [ -f "$src" ]; then
+                    mkdir -p /lib/firmware
+                    cp "$src" /lib/firmware/$fw 2>>"$ERR" &&                         echo "copied $fw to /lib/firmware" >> "$ERR"
+                fi
+            done
+        done
+        sync
+        umount /mnt/sd 2>>"$ERR"
+        # If Symbol firmware was just copied and spectrum_cs probe
+        # already failed at boot (no wlan interface), rebind so it
+        # retries with firmware present in /lib/firmware.
+        if [ -f /lib/firmware/symbol_sp24t_sec_fw ] && \
+           ! grep -q wlan /proc/net/dev 2>/dev/null; then
+            for d in /sys/bus/pcmcia/devices/*; do
+                [ -e "$d" ] || continue
+                if [ ! -e "$d/driver" ]; then
+                    echo "rebinding $(basename $d) to spectrum_cs" >> "$ERR"
+                    echo "$(basename $d)" > /sys/bus/pcmcia/drivers/spectrum_cs/bind 2>>"$ERR"
+                fi
+            done
+        fi
+        if [ "$ok" = 1 ]; then
+            saved="$dev"
+            break
+        fi
+        echo "mount ok but write failed on $dev" >> "$ERR"
+    else
+        echo "mount failed on $dev" >> "$ERR"
+    fi
+done
+
+if [ -n "$saved" ]; then
+    echo ""
+    echo "****************************************"
+    echo "  BOOT LOG SAVED TO SD ($saved)"
+    echo "  file: boot-log.txt (card root)"
+    echo "****************************************"
+    echo ""
+    exit 0
+fi
+
+echo ""
+echo "****************************************"
+echo "  WARNING: COULD NOT SAVE LOG TO SD"
+echo "  log kept in /tmp/boot-log.txt"
+echo "  type log2sd to retry"
+echo "****************************************"
+echo "--- /proc/partitions ---"
+cat /proc/partitions 2>/dev/null
+echo "--- ls /dev/mmc* /dev/sd* ---"
+ls -l /dev/mmc* /dev/sd* 2>&1
+echo "--- mount attempts ---"
+cat "$ERR"
+echo "--- dmesg mmc/mci/pxa2xx ---"
+dmesg 2>/dev/null | grep -iE "mmc|mci|pxa2xx" | tail -n 25
+echo "****************************************"
+exit 1

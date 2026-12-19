@@ -1,0 +1,16 @@
+#!/bin/sh
+# Flicker diagnostics: corgi-lcd params, brightness steps, IRQ counts.
+echo "--- corgi-lcd dmesg ---"
+dmesg | grep -i "corgi-lcd"
+echo "--- brightness ---"
+cat /sys/class/backlight/corgi_bl/brightness /sys/class/backlight/corgi_bl/max_brightness 2>/dev/null
+echo "Try steps 16 then 17 (crosses BL_CONT boundary), 0, 31, 47:"
+echo "  echo 16 > /sys/class/backlight/corgi_bl/brightness"
+echo "--- ads7846 interrupts (run twice, counts should not grow idle) ---"
+grep -i "ads7846\|tp" /proc/interrupts
+echo "--- spi devices ---"
+ls /sys/bus/spi/devices/ 2>/dev/null
+echo "Isolate: echo spi1.2 > /sys/bus/spi/drivers/max1111/unbind"
+echo "         echo spi1.0 > /sys/bus/spi/drivers/ads7846/unbind"
+echo "Do NOT unbind corgi-lcd (screen goes off)."
+echo "Sweep via boot.cfg APPEND: corgi_lcd.comadj=120 corgi_lcd.phadadj=5"

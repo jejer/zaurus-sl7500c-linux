@@ -1,0 +1,175 @@
+#!/bin/sh
+# wifiup - join WiFi (Symbol LA-4137, eth0) + DHCP + dropbear sshd.
+# No hyphen in the name on purpose: typeable even if Fn layer breaks.
+#
+# Config: wifi.conf on SD card root (or /etc/wifi.conf):
+#   ESSID=yourssid
+#   WEPKEY=          (optional; empty = open network)
+#   RATE=            (optional; e.g. 5.5M to pin rate, empty = auto)
+#   NTPSERVER=       (optional; default time.cloudflare.com)
+# Optional on SD card root:
+#   authorized_keys  extra SSH public keys for root login
+# Host keys persist in dropbear/ on the SD card so the SSH
+# fingerprint stays the same across boots.
+PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export PATH
+
+SD=/mnt/sd
+mkdir -p "$SD" /etc/dropbear /root/.ssh
+chmod 700 /root/.ssh 2>/dev/null
+
+# Mount SD card if not already mounted (same candidates as log2sd).
+if ! grep -q " $SD " /proc/mounts 2>/dev/null; then
+    for dev in /dev/mmcblk[0-9]p[0-9]* /dev/mmcblk[0-9]; do
+        [ -b "$dev" ] || continue
+        mount -o rw "$dev" "$SD" 2>/dev/null && break
+    done
+fi
+
+CONF=""
+[ -f "$SD/wifi.conf" ] && CONF="$SD/wifi.conf"
+[ -z "$CONF" ] && [ -f /etc/wifi.conf ] && CONF=/etc/wifi.conf
+
+if [ -z "$CONF" ]; then
+    if [ "$1" = auto ]; then
+        umount "$SD" 2>/dev/null
+        exit 0
+    fi
+    echo "wifiup: no wifi.conf found."
+    echo "Create wifi.conf on the SD card root:"
+    echo "  ESSID=yourssid"
+    echo "  WEPKEY=          (leave empty for open network)"
+    echo "Optional: authorized_keys on SD root = extra SSH pubkeys."
+    echo "Then run: wifiup"
+    exit 1
+fi
+
+ESSID=""
+WEPKEY=""
+RATE=""
+NTPSERVER=""
+# shellcheck disable=SC1090
+. "$CONF"
+if [ -z "$ESSID" ]; then
+    echo "wifiup: ESSID empty in $CONF"
+    exit 1
+fi
+
+# Extra authorized keys from SD card.
+if [ -f "$SD/authorized_keys" ]; then
+    touch /root/.ssh/authorized_keys
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        grep -qxF "$line" /root/.ssh/authorized_keys 2>/dev/null ||
+            echo "$line" >> /root/.ssh/authorized_keys
+    done < "$SD/authorized_keys"
+fi
+chmod 600 /root/.ssh/authorized_keys 2>/dev/null
+
+echo "wifiup: joining ESSID '$ESSID' on eth0..."
+ip link set eth0 up || { echo "wifiup: eth0 up failed (card inserted?)"; exit 1; }
+# Radio params BEFORE essid: every iwconfig commit on orinoco/Symbol
+# drops and re-forms the association, so set these first and let the
+# essid commit be the last one. Power save off (firmware PM can miss
+# beacons / look like random disconnects), frag/rts off (firmware
+# default frag_thresh=0 shows as "Fragment thr=1 B"), rate auto so
+# the card can fall back on a weak link unless RATE pins it.
+iwconfig eth0 power off frag off rts off 2>/dev/null
+if [ -n "$RATE" ]; then
+    iwconfig eth0 rate "$RATE" 2>/dev/null
+else
+    iwconfig eth0 rate auto 2>/dev/null
+fi
+if [ -n "$WEPKEY" ]; then
+    iwconfig eth0 mode Managed essid "$ESSID" key "$WEPKEY"
+else
+    iwconfig eth0 mode Managed essid "$ESSID" key off
+fi
+
+# Wait for association (Access Point MAC appears).
+i=0
+while [ $i -lt 20 ]; do
+    if iwconfig eth0 2>/dev/null | grep -q "Access Point: [0-9A-Fa-f]"; then
+        break
+    fi
+    sleep 1
+    i=$((i + 1))
+done
+iwconfig eth0 2>/dev/null | grep -E "ESSID|Access Point|Link Quality"
+
+echo "wifiup: DHCP..."
+udhcpc -i eth0 -n -q -t 10
+IP=$(ip addr show eth0 2>/dev/null | sed -n 's/.*inet \([0-9.]*\)\/.*/\1/p' | head -n 1)
+if [ -z "$IP" ]; then
+    echo "wifiup: no IP address (association or DHCP failed)"
+    exit 1
+fi
+
+# NTP sync in background (does not delay sshd): busybox ntpd -q steps
+# the clock once and quits. DNS comes from DHCP resolv.conf. Server
+# overridable via NTPSERVER= in wifi.conf. No RTC on this board
+# (/dev/rtc absent), so hwclock write-back only if one appears.
+if [ -z "$NTPSERVER" ]; then NTPSERVER=time.cloudflare.com; fi
+(
+    # Retry loop: WiFi may flap right after boot and a single ntpd
+    # attempt can die (Alarm clock). Retry every 30s for ~10 minutes.
+    # Lock dir prevents wifiup/wifiwatch running duplicate loops.
+    if mkdir /tmp/ntp-retry.lock 2>/dev/null; then
+        attempt=1
+        while [ "$attempt" -le 20 ]; do
+            if [ "$(date +%Y)" -ge 2020 ]; then
+                echo "ntp: clock already set: $(date)" >>/tmp/ntp.log
+                break
+            fi
+            if timeout 20 busybox ntpd -n -q -p "$NTPSERVER" >>/tmp/ntp.log 2>&1; then
+                echo "ntp: synced from $NTPSERVER (attempt $attempt): $(date)" >>/tmp/ntp.log
+                [ -e /dev/rtc0 ] && hwclock -w 2>/dev/null
+                break
+            fi
+            echo "ntp: attempt $attempt failed ($NTPSERVER), retry in 30s" >>/tmp/ntp.log
+            attempt=$((attempt + 1))
+            [ "$attempt" -le 20 ] && sleep 30
+        done
+        rmdir /tmp/ntp-retry.lock 2>/dev/null
+    fi
+) &
+echo "wifiup: NTP sync started ($NTPSERVER, log /tmp/ntp.log)"
+
+# Host keys: persist on SD card if writable, else /etc/dropbear.
+KEYDIR=/etc/dropbear
+if grep -q " $SD " /proc/mounts 2>/dev/null; then
+    mkdir -p "$SD/dropbear" 2>/dev/null && KEYDIR="$SD/dropbear"
+fi
+for type in ed25519 rsa; do
+    key="$KEYDIR/dropbear_${type}_host_key"
+    if [ ! -f "$key" ]; then
+        echo "wifiup: generating $type host key in $KEYDIR"
+        dropbearkey -t "$type" -f "$key" >/dev/null 2>&1
+    fi
+done
+sync 2>/dev/null
+
+if pidof dropbear >/dev/null 2>&1; then
+    echo "wifiup: dropbear already running"
+else
+    # Key-only auth (password auth compiled out). -s/-g for clarity.
+    dropbear -r "$KEYDIR/dropbear_ed25519_host_key" \
+             -r "$KEYDIR/dropbear_rsa_host_key" \
+             -p 22 -E
+    echo "wifiup: dropbear sshd started (key-only login)"
+fi
+
+# Reconnect watchdog: re-associate + DHCP if the link drops.
+# Does not restart dropbear (sshd survives IP/link flaps).
+if [ -x /bin/wifiwatch ]; then
+    wifiwatch >>/tmp/wifiwatch.log 2>&1 &
+    echo "wifiup: wifiwatch started (log /tmp/wifiwatch.log)"
+fi
+
+echo ""
+echo "****************************************"
+echo "  WiFi up: $IP"
+echo "  ssh root@$IP"
+dropbearkey -y -f "$KEYDIR/dropbear_ed25519_host_key" 2>/dev/null |
+    grep -i fingerprint | sed 's/^/  host key /'
+echo "****************************************"

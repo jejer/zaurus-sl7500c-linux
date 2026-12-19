@@ -1,0 +1,2 @@
+# Optional kernel modules are installed under /lib/modules/7.3.1.
+# Add module names here if they should be loaded automatically.

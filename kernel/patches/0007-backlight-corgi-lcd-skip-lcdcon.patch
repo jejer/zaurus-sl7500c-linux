@@ -1,0 +1,169 @@
+Subject: backlight: corgi-lcd: do not init lcdcon by default
+
+Writing default comadj/phadadj calibration overwrites the
+bootloader panel setup and causes brightness flicker. Skip
+lcdcon initialisation unless corgi_lcd.init_lcdcon=1 or a
+comadj/phadadj override is given on the cmdline; backlight
+GPIO left as-is. Trade-off: panel not re-initialised on resume.
+
+Signed-off-by: jejer
+---
+diff -ruN a/drivers/video/backlight/corgi_lcd.c b/drivers/video/backlight/corgi_lcd.c
+--- a/drivers/video/backlight/corgi_lcd.c	2026-10-30 05:09:52.000000000 -0700
++++ b/drivers/video/backlight/corgi_lcd.c	2026-12-18 20:39:37.318088022 -0800
+@@ -98,6 +98,34 @@
+ 
+ static int corgi_ssp_lcdtg_send(struct corgi_lcd *lcd, int reg, uint8_t val);
+ 
++/* Flicker revert (sl6): factory comadj/phadadj live in the
++ * bootloader param area at 0xa0000a00, which kexecboot may have
++ * overwritten.  Writing lcdcon from probe (sl4/sl5) made the panel
++ * flicker, while sl2/sl3 -- where lcdcon was never touched and the
++ * bootloader setup stayed in effect -- were stable.  So by default
++ * do not initialise lcdcon at all: only register the backlight and
++ * leave the panel exactly as the bootloader left it.  Full lcdcon
++ * initialisation happens only when explicitly requested on the
++ * cmdline (corgi_lcd.init_lcdcon=1, or a comadj/phadadj override
++ * such as corgi_lcd.comadj=120 corgi_lcd.phadadj=5 for sweeping).
++ * -1 = no override.
++ */
++static int corgi_lcd_comadj = -1;
++module_param_named(comadj, corgi_lcd_comadj, int, 0444);
++MODULE_PARM_DESC(comadj, "Override COM voltage adjust (0-255), -1=none");
++static int corgi_lcd_phadadj = -1;
++module_param_named(phadadj, corgi_lcd_phadadj, int, 0444);
++MODULE_PARM_DESC(phadadj, "Override VGA phase adjust (0-15), -1=none");
++static bool corgi_lcd_init_lcdcon;
++module_param_named(init_lcdcon, corgi_lcd_init_lcdcon, bool, 0444);
++MODULE_PARM_DESC(init_lcdcon, "Initialise lcdcon panel registers (default: leave bootloader setup)");
++
++static bool corgi_lcd_lcdcon_enabled(void)
++{
++	return corgi_lcd_init_lcdcon || corgi_lcd_comadj >= 0 ||
++	       corgi_lcd_phadadj >= 0;
++}
++
+ static struct corgi_lcd *the_corgi_lcd;
+ static unsigned long corgibl_flags;
+ #define CORGIBL_SUSPENDED     0x01
+@@ -191,7 +219,8 @@
+ 	switch (mode) {
+ 	case CORGI_LCD_MODE_VGA:
+ 		/* Setting for VGA */
+-		adj = sharpsl_param.phadadj;
++		adj = corgi_lcd_phadadj >= 0 ? corgi_lcd_phadadj :
++					       sharpsl_param.phadadj;
+ 		adj = (adj < 0) ? PHACTRL_PHASE_MANUAL :
+ 				  PHACTRL_PHASE_MANUAL | ((adj & 0xf) << 1);
+ 		break;
+@@ -209,6 +238,9 @@
+ {
+ 	int comadj;
+ 
++	if (!corgi_lcd_lcdcon_enabled())
++		return;
++
+ 	/* Initialize Internal Logic & Port */
+ 	corgi_ssp_lcdtg_send(lcd, PICTRL_ADRS,
+ 			PICTRL_POWER_DOWN | PICTRL_INIOFF |
+@@ -238,10 +270,16 @@
+ 			PICTRL_INIT_STATE | PICTRL_COM_SIGNAL_OFF);
+ 
+ 	/* Set Common Voltage */
+-	comadj = sharpsl_param.comadj;
++	comadj = corgi_lcd_comadj >= 0 ? corgi_lcd_comadj :
++					 sharpsl_param.comadj;
+ 	if (comadj < 0)
+ 		comadj = DEFAULT_COMADJ;
+ 
++	pr_info("corgi-lcd: sharpsl_param comadj=%d phadadj=%d, using comadj=%d phadadj=%d\n",
++		(int)sharpsl_param.comadj, (int)sharpsl_param.phadadj, comadj,
++		corgi_lcd_phadadj >= 0 ? corgi_lcd_phadadj :
++					 sharpsl_param.phadadj);
++
+ 	lcdtg_set_common_voltage(lcd, POWER0_DAC_ON | POWER0_COM_OFF |
+ 				 POWER0_VCC5_OFF, comadj);
+ 
+@@ -293,6 +331,9 @@
+ 
+ static void corgi_lcd_power_off(struct corgi_lcd *lcd)
+ {
++	if (!corgi_lcd_lcdcon_enabled())
++		return;
++
+ 	/* 60Hz x 2 frame = 16.7msec x 2 = 33.4 msec */
+ 	msleep(34);
+ 
+@@ -342,6 +383,11 @@
+ 	if (lcd->mode == mode)
+ 		return 0;
+ 
++	if (!corgi_lcd_lcdcon_enabled()) {
++		lcd->mode = mode;
++		return 0;
++	}
++
+ 	lcdtg_set_phadadj(lcd, mode);
+ 
+ 	switch (mode) {
+@@ -476,13 +522,21 @@
+ {
+ 	struct spi_device *spi = lcd->spi_dev;
+ 
++	/* When lcdcon init is skipped, also leave the backlight GPIOs
++	 * exactly as the bootloader left them (GPIOD_ASIS); driving
++	 * them low here would blank the panel until first brightness
++	 * write.  Explicit brightness changes still drive them.
++	 */
+ 	lcd->backlight_on = devm_gpiod_get_optional(&spi->dev,
+-						    "BL_ON", GPIOD_OUT_LOW);
++						    "BL_ON",
++						    corgi_lcd_lcdcon_enabled() ?
++							    GPIOD_OUT_LOW : GPIOD_ASIS);
+ 	if (IS_ERR(lcd->backlight_on))
+ 		return PTR_ERR(lcd->backlight_on);
+ 
+ 	lcd->backlight_cont = devm_gpiod_get_optional(&spi->dev, "BL_CONT",
+-						      GPIOD_OUT_LOW);
++						      corgi_lcd_lcdcon_enabled() ?
++							      GPIOD_OUT_LOW : GPIOD_ASIS);
+ 	if (IS_ERR(lcd->backlight_cont))
+ 		return PTR_ERR(lcd->backlight_cont);
+ 
+@@ -512,8 +566,18 @@
+ 	if (IS_ERR(lcd->lcd_dev))
+ 		return PTR_ERR(lcd->lcd_dev);
+ 
+-	lcd->power = LCD_POWER_OFF;
++	/* The bootloader has the panel on; when lcdcon init is
++	 * skipped that state simply continues.
++	 */
++	lcd->power = corgi_lcd_lcdcon_enabled() ? LCD_POWER_OFF :
++						  LCD_POWER_ON;
+ 	lcd->mode = (pdata) ? pdata->init_mode : CORGI_LCD_MODE_VGA;
++	lcd->intensity = pdata->default_intensity;
++
++	pr_info("corgi-lcd: sharpsl_param comadj=%d phadadj=%d, lcdcon init %s\n",
++		(int)sharpsl_param.comadj, (int)sharpsl_param.phadadj,
++		corgi_lcd_lcdcon_enabled() ? "enabled (cmdline)" :
++					     "skipped, keeping bootloader setup");
+ 
+ 	memset(&props, 0, sizeof(struct backlight_properties));
+ 	props.type = BACKLIGHT_RAW;
+@@ -534,8 +598,14 @@
+ 	lcd->kick_battery = pdata->kick_battery;
+ 
+ 	spi_set_drvdata(spi, lcd);
+-	corgi_lcd_set_power(lcd->lcd_dev, LCD_POWER_ON);
+-	backlight_update_status(lcd->bl_dev);
++	if (corgi_lcd_lcdcon_enabled()) {
++		corgi_lcd_set_power(lcd->lcd_dev, LCD_POWER_ON);
++		backlight_update_status(lcd->bl_dev);
++	}
++	/* Otherwise: backlight device is registered and brightness
++	 * writes work (DUTYCTRL + GPIOs), but nothing is written to
++	 * lcdcon/backlight hardware until the user asks.
++	 */
+ 
+ 	lcd->limit_mask = pdata->limit_mask;
+ 	the_corgi_lcd = lcd;

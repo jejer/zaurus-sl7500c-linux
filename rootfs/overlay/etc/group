@@ -1,0 +1,8 @@
+root:x:0:
+tty:x:5:
+disk:x:6:
+kmem:x:9:
+dialout:x:20:
+video:x:28:
+audio:x:29:
+nobody:x:65534:

@@ -1,0 +1,24 @@
+#!/bin/sh
+# touchtest: print touchscreen input events. No hyphen in name.
+echo "--- input devices ---"
+cat /proc/bus/input/devices
+echo "--- spi devices ---"
+ls /sys/bus/spi/devices/ 2>&1
+dev=""
+for e in /sys/class/input/event*; do
+    name=$(cat $e/device/name 2>/dev/null)
+    case "$name" in *ADS7846*|*ads7846*|*Touch*|*touch*) dev=/dev/input/$(basename $e) ;;
+    esac
+done
+if [ -z "$dev" ]; then
+    echo "NO touchscreen input device found (see list above)."
+    echo "dmesg spi/ads lines:"
+    dmesg | grep -iE "spi|ads7846|pxa2xx-spi" | tail -n 20
+    exit 1
+fi
+echo "Reading $dev - touch the screen, Ctrl-C to stop."
+echo "Raw events (type code value), ABS_X=0 ABS_Y=1 ABS_PRESSURE=24 BTN_TOUCH=330:"
+# input_event on arm32: timeval(8) + type(2) + code(2) + value(4) = 16 bytes
+dd if=$dev bs=16 2>/dev/null | od -An -v -t d2 -w16 | \
+  awk '{v=$7+$8*65536; if(v>2147483647)v-=4294967296;
+        print "type="$5" code="$6" value="v}'

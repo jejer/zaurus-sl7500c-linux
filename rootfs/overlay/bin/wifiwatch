@@ -1,0 +1,99 @@
+#!/bin/sh
+# wifiwatch - reconnect watchdog for eth0 (Symbol LA-4137 / orinoco).
+# Every 15s: if carrier is down or not associated, re-run the radio
+# setup (params first, essid last) and DHCP. Never restarts dropbear.
+# Started by wifiup; log: /tmp/wifiwatch.log. Stop: kill $(cat /tmp/wifiwatch.pid)
+PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export PATH
+
+PIDFILE=/tmp/wifiwatch.pid
+if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null; then
+    exit 0
+fi
+echo $$ > "$PIDFILE"
+trap 'rm -f "$PIDFILE"' EXIT INT TERM
+
+SD=/mnt/sd
+load_conf() {
+    CONF=""
+    [ -f "$SD/wifi.conf" ] && CONF="$SD/wifi.conf"
+    [ -z "$CONF" ] && [ -f /etc/wifi.conf ] && CONF=/etc/wifi.conf
+    [ -n "$CONF" ] || return 1
+    ESSID=""; WEPKEY=""; RATE=""; NTPSERVER=""
+    . "$CONF"
+    [ -n "$ESSID" ]
+}
+
+associated() {
+    [ "$(cat /sys/class/net/eth0/carrier 2>/dev/null)" = 1 ] &&
+    iwconfig eth0 2>/dev/null | grep -q "Access Point: [0-9A-Fa-f]"
+}
+
+reconnect() {
+    echo "wifiwatch: link down, reconnecting..."
+    ip link set eth0 up 2>/dev/null
+    iwconfig eth0 power off frag off rts off 2>/dev/null
+    if [ -n "$RATE" ]; then
+        iwconfig eth0 rate "$RATE" 2>/dev/null
+    else
+        iwconfig eth0 rate auto 2>/dev/null
+    fi
+    if [ -n "$WEPKEY" ]; then
+        iwconfig eth0 mode Managed essid "$ESSID" key "$WEPKEY"
+    else
+        iwconfig eth0 mode Managed essid "$ESSID" key off
+    fi
+    i=0
+    while [ $i -lt 20 ]; do
+        associated && break
+        sleep 1; i=$((i + 1))
+    done
+    if associated; then
+        udhcpc -i eth0 -n -q -t 10 2>/dev/null
+        IP=$(ip addr show eth0 2>/dev/null | sed -n 's/.*inet \([0-9.]*\)\/.*/\1/p' | head -n 1)
+        echo "wifiwatch: reconnected, IP=$IP"
+        # Retry NTP if the clock is still unset (no RTC on this board).
+        if [ "$(date +%Y)" -lt 2020 ]; then
+            [ -z "$NTPSERVER" ] && NTPSERVER=time.cloudflare.com
+            (
+                # Retry loop: WiFi may flap right after boot and a single ntpd
+                # attempt can die (Alarm clock). Retry every 30s for ~10 minutes.
+                # Lock dir prevents wifiup/wifiwatch running duplicate loops.
+                if mkdir /tmp/ntp-retry.lock 2>/dev/null; then
+                    attempt=1
+                    while [ "$attempt" -le 20 ]; do
+                        if [ "$(date +%Y)" -ge 2020 ]; then
+                            echo "ntp: clock already set: $(date)" >>/tmp/ntp.log
+                            break
+                        fi
+                        if timeout 20 busybox ntpd -n -q -p "$NTPSERVER" >>/tmp/ntp.log 2>&1; then
+                            echo "ntp: synced from $NTPSERVER (attempt $attempt): $(date)" >>/tmp/ntp.log
+                            [ -e /dev/rtc0 ] && hwclock -w 2>/dev/null
+                            break
+                        fi
+                        echo "ntp: attempt $attempt failed ($NTPSERVER), retry in 30s" >>/tmp/ntp.log
+                        attempt=$((attempt + 1))
+                        [ "$attempt" -le 20 ] && sleep 30
+                    done
+                    rmdir /tmp/ntp-retry.lock 2>/dev/null
+                fi
+            ) &
+        fi
+    else
+        echo "wifiwatch: still not associated, retry in 15s"
+    fi
+}
+
+load_conf || { echo "wifiwatch: no wifi.conf, exiting"; exit 1; }
+echo "wifiwatch: watching eth0 (15s interval)"
+fails=0
+while true; do
+    sleep 15
+    if associated; then
+        fails=0
+    else
+        fails=$((fails + 1))
+        # One missed check can be a brief roam/reassoc; act on the 2nd.
+        [ $fails -ge 2 ] && { load_conf && reconnect; fails=0; }
+    fi
+done

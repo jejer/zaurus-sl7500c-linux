@@ -1,0 +1,3 @@
+#!/bin/sh
+# Play the bundled tune. Extra args pass to wavplay (e.g. -v 121).
+exec wavplay "$@" /usr/share/music/zaurus-loop.wav

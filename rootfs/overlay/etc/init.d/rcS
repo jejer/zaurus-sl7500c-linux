@@ -1,0 +1,30 @@
+#!/bin/sh
+
+/bin/mount -t proc proc /proc 2>/dev/null
+/bin/mount -t sysfs sysfs /sys 2>/dev/null
+/bin/mount -t tmpfs tmpfs /tmp 2>/dev/null
+/bin/mkdir -p /dev/pts
+/bin/mount -t devpts devpts /dev/pts 2>/dev/null
+/bin/hostname sl7500c
+
+# Fn key: corgi.c reports it as KEY_F3; the keymap turns it into
+# AltGr and defines the printed Fn symbol layer (Fn+7=-, Fn+8=_,
+# Fn+9=+, Fn+0==, Fn+Q=`, Fn+W=~, Fn+I={, Fn+O=}, Fn+P=| ...).
+if [ -f /etc/corgi.bmap ]; then
+    loadkmap < /etc/corgi.bmap 2>/dev/null \
+        && echo "Fn keymap loaded (Fn = AltGr symbol layer)" \
+        || echo "WARNING: Fn keymap failed to load"
+fi
+
+
+echo "SL-7500C minimal rootfs ready"
+echo "Fn layer (printed): Fn+7=- Fn+8=_ Fn+9=+ Fn+0== Fn+Q=\` Fn+W=~"
+echo "          Fn+I={ Fn+O=} Fn+P=| Fn+J=[ Fn+K=] Fn+L=\\ Fn+BS=Del"
+echo "--- dmesg mmc/mci/pxa2xx ---"
+dmesg 2>/dev/null | grep -iE "mmc|mci|pxa2xx" | tail -n 25
+echo "--- /proc/partitions ---"
+cat /proc/partitions 2>/dev/null
+
+# Fn+1..6 special keys (zoom/brightness/volume) daemon.
+/bin/fnkeys >> /tmp/fnkeys.log 2>&1 &
+export TZ=Asia/Hong_Kong

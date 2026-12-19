@@ -1,0 +1,46 @@
+#!/bin/sh
+# audiotest: SL-7500C sound check.
+#   audiotest        list mixer, play 3s 440Hz (speaker + headphone)
+#   audiotest full   additionally play left-only 660Hz, right-only 990Hz
+# No arguments needed for the basic test (Fn-layer friendly).
+# Requires /bin/toneplay (static, no alsa-lib).  toneplay sets the
+# mixer itself: WM8731 "HiFi Playback Switch" is OFF by default, so
+# PCM writes alone would be silent.
+
+echo "--- /proc/asound/cards ---"
+cat /proc/asound/cards 2>&1
+echo "--- /dev/snd ---"
+ls -l /dev/snd/ 2>&1
+
+if [ -x /bin/toneplay ]; then
+    echo "--- mixer controls (before) ---"
+    /bin/toneplay --list
+    echo "--- playing 440Hz 3s: listen to speaker / plug in headphones ---"
+    /bin/toneplay -d 3 -f 440 -v 110
+    echo "toneplay rc=$? (0=ok, 1=PCM error, 3=mixer not set, expect silence)"
+    if [ "$1" = "full" ]; then
+        echo "--- left channel only 660Hz 2s ---"
+        /bin/toneplay -d 2 -f 660 -v 110 -L
+        echo "rc=$?"
+        echo "--- right channel only 990Hz 2s ---"
+        /bin/toneplay -d 2 -f 990 -v 110 -R
+        echo "rc=$?"
+    fi
+    echo "Too quiet? try: toneplay -v 121 -a 20000"
+    echo "Too loud?  try: toneplay -v 100"
+elif [ -e /dev/dsp ]; then
+    echo "No /bin/toneplay, but /dev/dsp exists (OSS emulation)."
+    echo "WARNING: OSS does not set the mixer; WM8731 HiFi Playback"
+    echo "Switch is off by default, so this may be silent anyway."
+    awk 'BEGIN{for(i=0;i<16000;i++){v=int(6000*sin(2*3.14159*440*i/8000));
+      if(v<0)v+=65536; printf "%c%c", v%256, int(v/256)}}' > /tmp/tone.raw
+    cat /tmp/tone.raw > /dev/dsp && echo "tone written ok"
+else
+    echo "No /bin/toneplay and no /dev/dsp."
+    echo "If a card is listed above, ALSA PCM is /dev/snd/pcmC0D0p"
+    echo "but this rootfs has no player; report /proc/asound/cards."
+fi
+
+echo "--- dmesg audio (tail) ---"
+dmesg 2>/dev/null | grep -iE "corgi-audio|wm8731|pxa.*i2s|asoc|snd" | tail -n 20
+echo "--- audiotest done ---"

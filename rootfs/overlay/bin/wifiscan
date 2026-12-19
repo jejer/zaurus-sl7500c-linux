@@ -1,0 +1,26 @@
+#!/bin/sh
+# wifiscan: CF WiFi diagnostics (Symbol LA-4137 / spectrum_cs).
+# No iw/iwconfig in this rootfs; this shows enumeration + driver state.
+echo "--- pcmcia devices ---"
+for p in /sys/bus/pcmcia/devices/*; do
+    [ -e "$p" ] || continue
+    echo "$p manf_id=$(cat $p/manf_id 2>/dev/null) card_id=$(cat $p/card_id 2>/dev/null)"
+    echo "  prod: $(cat $p/prod_id1 2>/dev/null) $(cat $p/prod_id2 2>/dev/null) $(cat $p/prod_id3 2>/dev/null)"
+    ls -l $p/driver 2>&1 | sed 's/^/  driver: /'
+done
+echo "--- firmware in /lib/firmware ---"
+ls -l /lib/firmware/ 2>&1
+echo "--- network interfaces ---"
+ip link 2>/dev/null || ifconfig -a
+echo "--- /proc/net/wireless ---"
+cat /proc/net/wireless 2>&1
+echo "--- dmesg pcmcia/spectrum/orinoco/firmware ---"
+dmesg | grep -iE "pcmcia|spectrum|orinoco|hermes|firmware|wlan" | tail -n 30
+echo ""
+echo "LA-4137 firmware: symbol_sp24t_prim_fw + symbol_sp24t_sec_fw"
+echo "on SD card root; log2sd copies to /lib/firmware and rebinds."
+echo "Join network + sshd: put wifi.conf on SD root, run wifiup"; echo "Manual:"
+echo "  iwlist eth0 scan"
+echo "  iwconfig eth0 mode Managed essid YOURSSID key off"
+echo "  udhcpc -i eth0"
+echo "WEP/open networks only, no WPA."

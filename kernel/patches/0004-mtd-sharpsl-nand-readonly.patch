@@ -1,0 +1,22 @@
+Subject: mtd: sharpsl: set ECC engine type, expose NAND read-only
+
+Non-DT boards never set ecc.engine_type, scan fails -EINVAL.
+Set NAND_ECC_ENGINE_TYPE_ON_HOST and NAND_ROM so the stock
+partitions are visible read-only. This port never writes NAND.
+
+Signed-off-by: jejer
+---
+diff -ruN a/drivers/mtd/nand/raw/sharpsl.c b/drivers/mtd/nand/raw/sharpsl.c
+--- a/drivers/mtd/nand/raw/sharpsl.c	2026-10-30 05:09:52.000000000 -0700
++++ b/drivers/mtd/nand/raw/sharpsl.c	2026-12-18 19:05:46.270599776 -0800
+@@ -179,6 +179,10 @@
+ 	/* 15 us command delay time */
+ 	this->legacy.chip_delay = 15;
+ 	this->badblock_pattern = data->badblock_pattern;
++	/* Non-DT board: core default ECC engine type never applied */
++	this->ecc.engine_type = NAND_ECC_ENGINE_TYPE_ON_HOST;
++	/* Read-only probing for now: never write/erase NAND */
++	this->options |= NAND_ROM;
+ 
+ 	/* Scan to find existence of the device */
+ 	err = nand_scan(this, 1);

@@ -1,0 +1,4 @@
+# Copy to wifi.conf on SD card root and edit.
+ESSID=yourssid
+WEPKEY=
+#NTPSERVER=time.cloudflare.com

@@ -1,0 +1,53 @@
+#!/bin/sh
+# ssh - OpenSSH-style wrapper around dropbear dbclient.
+# Usage: ssh [-p port] [-l user] [-i identity] [user@]host [command]
+#   ssh user@host
+#   ssh -p 2222 -l jejer example.com
+#   ssh -i /mnt/sd/dropbear/id_dropbear jejer@host ls
+# Local-network use only: host key checking is disabled by default
+# (dbclient -y auto-accepts unknown host keys) and known_hosts is
+# /dev/null, so nothing is saved or verified across connections.
+# Optional client private key: put a dropbear-format key at
+#   /mnt/sd/dropbear/id_dropbear
+# and it is used automatically when no -i is given. Generate one on
+# the device with:
+#   dropbearkey -t ed25519 -f /mnt/sd/dropbear/id_dropbear
+#   dropbearkey -y -f /mnt/sd/dropbear/id_dropbear   # public key
+# then add the public key to the server's authorized_keys.
+# No private key is baked into the rootfs.
+export HOME=${HOME:-/root}
+mkdir -p "$HOME/.ssh" 2>/dev/null
+chmod 700 "$HOME/.ssh" 2>/dev/null
+
+if [ $# -eq 1 ] && { [ "$1" = "--help" ] || [ "$1" = "-h" ]; }; then
+    sed -n '2,20p' "$0" | sed 's/^# \?//'
+    exit 0
+fi
+
+# known_hosts -> /dev/null (never saved, never checked).
+KH="$HOME/.ssh/known_hosts"
+if [ "$(readlink "$KH" 2>/dev/null)" != "/dev/null" ]; then
+    rm -f "$KH"
+    ln -s /dev/null "$KH" 2>/dev/null
+fi
+
+# Mount SD card if present and not mounted (same candidates as wifiup),
+# only to look for the optional client private key.
+SD=/mnt/sd
+mkdir -p "$SD"
+if ! grep -q " $SD " /proc/mounts 2>/dev/null; then
+    for dev in /dev/mmcblk[0-9]p[0-9]* /dev/mmcblk[0-9]; do
+        [ -b "$dev" ] || continue
+        mount -o rw "$dev" "$SD" 2>/dev/null && break
+    done
+fi
+
+# Default identity from SD card if user gave no -i.
+HAS_I=0
+for a in "$@"; do
+    case "$a" in -i|-i*) HAS_I=1 ;; esac
+done
+if [ "$HAS_I" -eq 0 ] && [ -f "$SD/dropbear/id_dropbear" ]; then
+    exec dbclient -y -i "$SD/dropbear/id_dropbear" "$@"
+fi
+exec dbclient -y "$@"

@@ -1,0 +1,67 @@
+Subject: spi: pxa2xx-platform: return claimed SSP from init_pdata
+
+Upstream regression: without platform_data, init_pdata() claims the
+SSP but does not hand it back, so probe claims again, fails, and
+the controller never registers (request_irq(0) -EINVAL). Pass the
+already-claimed SSP out. Fixes touchscreen/ADC/LCD SPI devices
+never appearing on Corgi.
+
+Signed-off-by: jejer
+---
+diff -ruN a/drivers/spi/spi-pxa2xx-platform.c b/drivers/spi/spi-pxa2xx-platform.c
+--- a/drivers/spi/spi-pxa2xx-platform.c	2026-10-30 05:09:52.000000000 -0700
++++ b/drivers/spi/spi-pxa2xx-platform.c	2026-12-18 19:38:24.477177434 -0800
+@@ -73,7 +73,8 @@
+ }
+ 
+ static struct pxa2xx_spi_controller *
+-pxa2xx_spi_init_pdata(struct platform_device *pdev)
++pxa2xx_spi_init_pdata(struct platform_device *pdev,
++		      struct ssp_device **ssp_out)
+ {
+ 	struct pxa2xx_spi_controller *pdata;
+ 	struct device *dev = &pdev->dev;
+@@ -85,9 +86,16 @@
+ 	u32 num_cs = 1;
+ 	int status;
+ 
++	/*
++	 * Claim the enumerated SSP (if any) exactly once and hand the
++	 * claim to the caller: pxa_ssp_request() only succeeds while
++	 * use_count == 0, so the probe must not request it again, or it
++	 * would fall back to the zeroed embedded &pdata->ssp.
++	 */
+ 	ssp = pxa2xx_spi_ssp_request(pdev);
+ 	if (IS_ERR(ssp))
+ 		return ERR_CAST(ssp);
++	*ssp_out = ssp;
+ 	if (ssp) {
+ 		type = ssp->type;
+ 	} else if (match) {
+@@ -141,19 +149,21 @@
+ {
+ 	struct pxa2xx_spi_controller *platform_info;
+ 	struct device *dev = &pdev->dev;
+-	struct ssp_device *ssp;
++	struct ssp_device *ssp = NULL;
+ 	int ret;
+ 
+ 	platform_info = dev_get_platdata(dev);
+ 	if (!platform_info) {
+-		platform_info = pxa2xx_spi_init_pdata(pdev);
++		/* Also claims the enumerated SSP, if there is one. */
++		platform_info = pxa2xx_spi_init_pdata(pdev, &ssp);
+ 		if (IS_ERR(platform_info))
+ 			return dev_err_probe(dev, PTR_ERR(platform_info), "missing platform data\n");
++	} else {
++		ssp = pxa2xx_spi_ssp_request(pdev);
++		if (IS_ERR(ssp))
++			return PTR_ERR(ssp);
+ 	}
+ 
+-	ssp = pxa2xx_spi_ssp_request(pdev);
+-	if (IS_ERR(ssp))
+-		return PTR_ERR(ssp);
+ 	if (!ssp)
+ 		ssp = &platform_info->ssp;
+ 
