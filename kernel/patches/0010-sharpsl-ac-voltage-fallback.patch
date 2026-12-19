@@ -1,0 +1,76 @@
+--- a/arch/arm/mach-pxa/sharpsl_pm.c
++++ b/arch/arm/mach-pxa/sharpsl_pm.c
+@@ -57,6 +57,9 @@
+ static int sharpsl_average_value(int ad);
+ static void sharpsl_average_clear(void);
+ static void sharpsl_charge_toggle(struct work_struct *private_);
++static void sharpsl_charge_on(void);
++static void sharpsl_charge_off(void);
++void sharpsl_pm_led(int val);
+ static void sharpsl_battery_thread(struct work_struct *private_);
+ 
+ 
+@@ -224,7 +227,27 @@
+ 	if (!sharpsl_pm.machinfo)
+ 		return;
+ 
+-	sharpsl_pm.battstat.ac_status = (sharpsl_pm.machinfo->read_devdata(SHARPSL_STATUS_ACIN) ? APM_AC_ONLINE : APM_AC_OFFLINE);
++	{
++		int acin_volt = sharpsl_pm.machinfo->read_devdata(SHARPSL_ACIN_VOLT);
++		int ac_present = sharpsl_pm.machinfo->read_devdata(SHARPSL_STATUS_ACIN) ||
++			(acin_volt >= sharpsl_pm.machinfo->charge_acin_low &&
++			 acin_volt <= sharpsl_pm.machinfo->charge_acin_high);
++
++		/* SL-7500C (Shepherd): AC adapter voltage is present on the
++		 * MAX1111 ACIN channel (~5.3V) while the AC_IN GPIO never
++		 * asserts, so charging (and the amber charge LED) never
++		 * started.  Poll the ACIN voltage as a fallback. */
++		sharpsl_pm.battstat.ac_status = ac_present ? APM_AC_ONLINE : APM_AC_OFFLINE;
++		if (ac_present && sharpsl_pm.charge_mode == CHRG_OFF)
++			sharpsl_charge_on();
++		else if (!ac_present && sharpsl_pm.charge_mode == CHRG_ON)
++			sharpsl_charge_off();
++		else if (!ac_present && (sharpsl_pm.charge_mode == CHRG_DONE ||
++					 sharpsl_pm.charge_mode == CHRG_ERROR)) {
++			sharpsl_pm.charge_mode = CHRG_OFF;
++			sharpsl_pm_led(SHARPSL_LED_OFF);
++		}
++	}
+ 
+ 	/* Corgi cannot confirm when battery fully charged so periodically kick! */
+ 	if (!sharpsl_pm.machinfo->batfull_irq && (sharpsl_pm.charge_mode == CHRG_ON)
+@@ -316,10 +339,11 @@
+ {
+ 	dev_dbg(sharpsl_pm.dev, "Toggling Charger at time: %lx\n", jiffies);
+ 
+-	if (!sharpsl_pm.machinfo->read_devdata(SHARPSL_STATUS_ACIN)) {
++	if (!sharpsl_pm.machinfo->read_devdata(SHARPSL_STATUS_ACIN) &&
++	    sharpsl_ac_check() < 0) {
+ 		sharpsl_charge_off();
+ 		return;
+-	} else if ((sharpsl_check_battery_temp() < 0) || (sharpsl_ac_check() < 0)) {
++	} else if (sharpsl_check_battery_temp() < 0) {
+ 		sharpsl_charge_error();
+ 		return;
+ 	}
+@@ -363,11 +387,7 @@
+ 
+ 	sharpsl_pm.full_count++;
+ 
+-	if (!sharpsl_pm.machinfo->read_devdata(SHARPSL_STATUS_ACIN)) {
+-		dev_dbg(sharpsl_pm.dev, "Charge Full: AC removed - stop charging!\n");
+-		if (sharpsl_pm.charge_mode == CHRG_ON)
+-			sharpsl_charge_off();
+-	} else if (sharpsl_pm.full_count < 2) {
++	if (sharpsl_pm.full_count < 2) {
+ 		dev_dbg(sharpsl_pm.dev, "Charge Full: Count too low\n");
+ 		schedule_delayed_work(&toggle_charger, 0);
+ 	} else if (time_after(jiffies, sharpsl_pm.charge_start_time + SHARPSL_CHARGE_FINISH_TIME)) {
+--- a/arch/arm/configs/sl7500c_defconfig
++++ b/arch/arm/configs/sl7500c_defconfig
+@@ -1,4 +1,4 @@
+-CONFIG_LOCALVERSION="-sl9"
++CONFIG_LOCALVERSION="-sl10"
+ CONFIG_SYSVIPC=y
+ CONFIG_PREEMPT=y
+ CONFIG_BSD_PROCESS_ACCT=y

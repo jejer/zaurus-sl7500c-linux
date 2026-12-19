@@ -18,7 +18,7 @@ file copying to a FAT32 card.
 | NAND partitions | Visible **read-only**, never written |
 | Audio (WM8731) | Playback working, `music` demo included |
 | Battery (MAX1111 + APM) | Working |
-| LEDs (charge amber, mail green) | Working: charge LED via sharpsl-charge, mail LED blinks on SD disk activity |
+| LEDs (charge amber, mail green) | Working: charge LED via sharpsl-charge (AC detected by MAX1111 ACIN voltage polling; the AC_IN GPIO never asserts on this unit), mail LED blinks on SD disk activity |
 | Reboot | Working: PXA watchdog hardware reset, green LED signals bootloader |
 | Backlight / volume Fn keys | Working |
 | WiFi (Symbol LA-4137 CF, orinoco) | Working, open/WEP only, **no WPA** |
