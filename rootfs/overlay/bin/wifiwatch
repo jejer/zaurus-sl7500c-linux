@@ -1,7 +1,10 @@
 #!/bin/sh
 # wifiwatch - reconnect watchdog for eth0 (Symbol LA-4137 / orinoco).
-# Every 15s: if carrier is down or not associated, re-run the radio
-# setup (params first, essid last) and DHCP. Never restarts dropbear.
+# Every 15s: ping the default gateway. The ping doubles as keepalive
+# TX (refreshes AP/ARP state; the Symbol firmware otherwise goes
+# silent when idle despite power-save being off, and only an outbound
+# ping wakes it). If carrier is down, not associated, or the gateway
+# ping fails twice, re-run radio setup and DHCP. Never restarts dropbear.
 # Started by wifiup; log: /tmp/wifiwatch.log. Stop: kill $(cat /tmp/wifiwatch.pid)
 PATH=/bin:/sbin:/usr/bin:/usr/sbin
 export PATH
@@ -84,13 +87,25 @@ reconnect() {
     fi
 }
 
+gateway() {
+    ip route 2>/dev/null | sed -n 's/^default via \([0-9.]*\).*/\1/p' | head -n 1
+}
+
 load_conf || { echo "wifiwatch: no wifi.conf, exiting"; exit 1; }
-echo "wifiwatch: watching eth0 (15s interval)"
+echo "wifiwatch: watching eth0 (15s interval, gateway keepalive)"
 fails=0
 while true; do
     sleep 15
     if associated; then
-        fails=0
+        GW=$(gateway)
+        if [ -z "$GW" ] || ping -c 1 -W 2 "$GW" >/dev/null 2>&1; then
+            fails=0
+        else
+            fails=$((fails + 1))
+            echo "wifiwatch: gateway $GW ping failed ($fails)"
+            # Carrier up but no traffic: silent stall. Act on 2nd fail.
+            [ $fails -ge 2 ] && { load_conf && reconnect; fails=0; }
+        fi
     else
         fails=$((fails + 1))
         # One missed check can be a brief roam/reassoc; act on the 2nd.
