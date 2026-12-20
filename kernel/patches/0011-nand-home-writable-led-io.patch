@@ -1,0 +1,180 @@
+sl11-sl13: NAND home partition writable, mail LED on all I/O
+
+sl11: CONFIG_MTD_SHARPSL_PARTS so smf/root/home partitions appear.
+sl12: drop NAND_ROM; mask smf, root and Boot PROM read-only in
+sharpslpart/corgi so only the home JFFS2 partition is writable,
+and remove cmdlinepart/ofpart so mtdparts= cannot bypass the masks.
+sl13: ledtrig_mtd_activity(write) also feeds disk-activity, and
+orinoco TX/RX feed it too, so the mail LED blinks for SD, NAND
+and CF (storage + WiFi) activity. Hardware-verified 2026-12-20.
+
+--- a/arch/arm/mach-pxa/corgi.c
++++ b/arch/arm/mach-pxa/corgi.c
+@@ -644,9 +644,9 @@
+ 	.pattern = scan_ff_pattern
+ };
+ 
++/* Only sharpslpart: no cmdline/of repartitioning of NAND, so the
++ * smf/root read-only masks cannot be bypassed via mtdparts=. */
+ static const char * const probes[] = {
+-	"cmdlinepart",
+-	"ofpart",
+ 	"sharpslpart",
+ 	NULL,
+ };
+@@ -677,6 +677,7 @@
+ 		.name	="Boot PROM Filesystem",
+ 		.offset	= 0x00120000,
+ 		.size	= MTDPART_SIZ_FULL,
++		.mask_flags = MTD_WRITEABLE,
+ 	},
+ };
+ 
+--- a/drivers/mtd/nand/raw/sharpsl.c
++++ b/drivers/mtd/nand/raw/sharpsl.c
+@@ -181,8 +181,8 @@
+ 	this->badblock_pattern = data->badblock_pattern;
+ 	/* Non-DT board: core default ECC engine type never applied */
+ 	this->ecc.engine_type = NAND_ECC_ENGINE_TYPE_ON_HOST;
+-	/* Read-only probing for now: never write/erase NAND */
+-	this->options |= NAND_ROM;
++	/* Writable master; sharpslpart masks smf/root read-only,
++	 * only the home partition is writable. */
+ 
+ 	/* Scan to find existence of the device */
+ 	err = nand_scan(this, 1);
+--- a/drivers/mtd/parsers/sharpslpart.c
++++ b/drivers/mtd/parsers/sharpslpart.c
+@@ -369,11 +369,13 @@
+ 
+ 	/* original names */
+ 	sharpsl_nand_parts[0].name = "smf";
++	sharpsl_nand_parts[0].mask_flags = MTD_WRITEABLE;
+ 	sharpsl_nand_parts[0].offset = le32_to_cpu(buf[0].start);
+ 	sharpsl_nand_parts[0].size = le32_to_cpu(buf[0].end) -
+ 				     le32_to_cpu(buf[0].start);
+ 
+ 	sharpsl_nand_parts[1].name = "root";
++	sharpsl_nand_parts[1].mask_flags = MTD_WRITEABLE;
+ 	sharpsl_nand_parts[1].offset = le32_to_cpu(buf[1].start);
+ 	sharpsl_nand_parts[1].size = le32_to_cpu(buf[1].end) -
+ 				     le32_to_cpu(buf[1].start);
+--- a/include/linux/leds.h
++++ b/include/linux/leds.h
+@@ -630,9 +630,9 @@
+ #endif
+ 
+ #ifdef CONFIG_LEDS_TRIGGER_MTD
+-void ledtrig_mtd_activity(void);
++void ledtrig_mtd_activity(bool write);
+ #else
+-static inline void ledtrig_mtd_activity(void) {}
++static inline void ledtrig_mtd_activity(bool write) {}
+ #endif
+ 
+ #if defined(CONFIG_LEDS_TRIGGER_CAMERA) || defined(CONFIG_LEDS_TRIGGER_CAMERA_MODULE)
+--- a/drivers/mtd/mtdcore.c
++++ b/drivers/mtd/mtdcore.c
+@@ -1482,7 +1482,7 @@
+ 	if (!instr->len)
+ 		return 0;
+ 
+-	ledtrig_mtd_activity();
++	ledtrig_mtd_activity(true);
+ 
+ 	if (mtd->flags & MTD_SLC_ON_MLC_EMULATION) {
+ 		adjinstr.addr = (loff_t)mtd_div_by_eb(instr->addr, mtd) *
+@@ -1796,7 +1796,7 @@
+ 	if (ret_code)
+ 		return ret_code;
+ 
+-	ledtrig_mtd_activity();
++	ledtrig_mtd_activity(false);
+ 
+ 	/* Check the validity of a potential fallback on mtd->_read */
+ 	if (!master->_read_oob && (!master->_read || ops->oobbuf))
+@@ -1843,7 +1843,7 @@
+ 	if (ret)
+ 		return ret;
+ 
+-	ledtrig_mtd_activity();
++	ledtrig_mtd_activity(true);
+ 
+ 	/* Check the validity of a potential fallback on mtd->_write */
+ 	if (!master->_write_oob && (!master->_write || ops->oobbuf))
+--- a/drivers/leds/trigger/ledtrig-mtd.c
++++ b/drivers/leds/trigger/ledtrig-mtd.c
+@@ -20,10 +20,13 @@
+ DEFINE_LED_TRIGGER(ledtrig_mtd);
+ DEFINE_LED_TRIGGER(ledtrig_nand);
+ 
+-void ledtrig_mtd_activity(void)
++void ledtrig_mtd_activity(bool write)
+ {
+ 	led_trigger_blink_oneshot(ledtrig_mtd, BLINK_DELAY, BLINK_DELAY, 0);
+ 	led_trigger_blink_oneshot(ledtrig_nand, BLINK_DELAY, BLINK_DELAY, 0);
++	/* Also feed disk-activity so a single LED (e.g. Zaurus mail)
++	 * blinks for NAND I/O as well as SD/CF storage. */
++	ledtrig_disk_activity(write);
+ }
+ EXPORT_SYMBOL(ledtrig_mtd_activity);
+ 
+--- a/drivers/net/wireless/intersil/orinoco/main.c
++++ b/drivers/net/wireless/intersil/orinoco/main.c
+@@ -88,6 +88,7 @@
+ #include <linux/if_arp.h>
+ #include <linux/wireless.h>
+ #include <linux/ieee80211.h>
++#include <linux/leds.h>
+ #include <net/iw_handler.h>
+ #include <net/cfg80211.h>
+ 
+@@ -430,6 +431,7 @@
+ 	int err = 0;
+ 	u16 txfid = priv->txfid;
+ 	int tx_control;
++	bool tx_activity = false;
+ 	unsigned long flags;
+ 	u8 mic_buf[MICHAEL_MIC_LEN + 1];
+ 
+@@ -550,6 +552,7 @@
+ 	}
+ 
+ 	stats->tx_bytes += HERMES_802_3_OFFSET + skb->len;
++	tx_activity = true;
+ 	goto ok;
+ 
+  drop:
+@@ -558,6 +561,8 @@
+ 
+  ok:
+ 	orinoco_unlock(priv, &flags);
++	if (tx_activity)
++		ledtrig_disk_activity(true);
+ 	dev_kfree_skb(skb);
+ 	return NETDEV_TX_OK;
+ 
+@@ -1049,6 +1054,7 @@
+ 	orinoco_stat_gather(dev, skb, desc);
+ 
+ 	/* Pass the packet to the networking stack */
++	ledtrig_disk_activity(false);
+ 	netif_rx(skb);
+ 	stats->rx_packets++;
+ 	stats->rx_bytes += length;
+--- a/arch/arm/configs/sl7500c_defconfig
++++ b/arch/arm/configs/sl7500c_defconfig
+@@ -1,4 +1,4 @@
+-CONFIG_LOCALVERSION="-sl10"
++CONFIG_LOCALVERSION="-sl13"
+ CONFIG_SYSVIPC=y
+ CONFIG_PREEMPT=y
+ CONFIG_BSD_PROCESS_ACCT=y
+@@ -84,6 +84,7 @@
+ CONFIG_MTD_COMPLEX_MAPPINGS=y
+ CONFIG_MTD_RAW_NAND=y
+ CONFIG_MTD_NAND_SHARPSL=y
++CONFIG_MTD_SHARPSL_PARTS=y
+ CONFIG_MTD_PHYSMAP=y
+ CONFIG_BLK_DEV_LOOP=y
+ CONFIG_BLK_DEV_SD=y

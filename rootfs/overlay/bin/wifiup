@@ -2,12 +2,13 @@
 # wifiup - join WiFi (Symbol LA-4137, eth0) + DHCP + dropbear sshd.
 # No hyphen in the name on purpose: typeable even if Fn layer breaks.
 #
-# Config: wifi.conf on SD card root (or /etc/wifi.conf):
+# Config: wifi.conf on NAND home (/mnt/nandhome, persistent) preferred,
+# SD card root fallback (or /etc/wifi.conf):
 #   ESSID=yourssid
 #   WEPKEY=          (optional; empty = open network)
 #   RATE=            (optional; e.g. 5.5M to pin rate, empty = auto)
 #   NTPSERVER=       (optional; default time.cloudflare.com)
-# Optional on SD card root:
+# Optional on NAND home or SD card root (no builtin keys in initramfs):
 #   authorized_keys  extra SSH public keys for root login
 # Host keys persist in dropbear/ on the SD card so the SSH
 # fingerprint stays the same across boots.
@@ -15,7 +16,21 @@ PATH=/bin:/sbin:/usr/bin:/usr/sbin
 export PATH
 
 SD=/mnt/sd
-mkdir -p "$SD" /etc/dropbear /root/.ssh
+HOME_MNT=/mnt/nandhome
+mkdir -p "$SD" "$HOME_MNT" /etc/dropbear /root/.ssh
+
+# Mount NAND home partition (JFFS2, rw) for persistent config.
+# Find it by name in /proc/mtd (sl11+ SHARPSL_PARTS: smf/root/home).
+# Failure is non-fatal: fall back to SD config.
+if ! grep -q " $HOME_MNT " /proc/mounts 2>/dev/null; then
+    HOME_DEV=$(awk -F: '/"home"/ {sub("mtd","mtdblock",$1); print "/dev/"$1}' /proc/mtd 2>/dev/null)
+    if [ -n "$HOME_DEV" ] && [ -b "$HOME_DEV" ]; then
+        mount -t jffs2 -o rw "$HOME_DEV" "$HOME_MNT" 2>/tmp/nandhome.log ||
+            echo "wifiup: NAND home mount failed ($HOME_DEV), using SD config"
+    fi
+fi
+grep -q " $HOME_MNT " /proc/mounts 2>/dev/null || HOME_MNT=""
+
 chmod 700 /root/.ssh 2>/dev/null
 
 # Mount SD card if not already mounted (same candidates as log2sd).
@@ -27,7 +42,8 @@ if ! grep -q " $SD " /proc/mounts 2>/dev/null; then
 fi
 
 CONF=""
-[ -f "$SD/wifi.conf" ] && CONF="$SD/wifi.conf"
+[ -n "$HOME_MNT" ] && [ -f "$HOME_MNT/wifi.conf" ] && CONF="$HOME_MNT/wifi.conf"
+[ -z "$CONF" ] && [ -f "$SD/wifi.conf" ] && CONF="$SD/wifi.conf"
 [ -z "$CONF" ] && [ -f /etc/wifi.conf ] && CONF=/etc/wifi.conf
 
 if [ -z "$CONF" ]; then
@@ -36,7 +52,7 @@ if [ -z "$CONF" ]; then
         exit 0
     fi
     echo "wifiup: no wifi.conf found."
-    echo "Create wifi.conf on the SD card root:"
+    echo "Create wifi.conf on NAND home ($HOME_MNT) or SD card root:"
     echo "  ESSID=yourssid"
     echo "  WEPKEY=          (leave empty for open network)"
     echo "Optional: authorized_keys on SD root = extra SSH pubkeys."
@@ -55,15 +71,17 @@ if [ -z "$ESSID" ]; then
     exit 1
 fi
 
-# Extra authorized keys from SD card.
-if [ -f "$SD/authorized_keys" ]; then
+# Extra authorized keys from NAND home / SD card.
+for AK in ${HOME_MNT:+$HOME_MNT/authorized_keys} "$SD/authorized_keys"; do
+if [ -f "$AK" ]; then
     touch /root/.ssh/authorized_keys
     while IFS= read -r line; do
         [ -n "$line" ] || continue
         grep -qxF "$line" /root/.ssh/authorized_keys 2>/dev/null ||
             echo "$line" >> /root/.ssh/authorized_keys
-    done < "$SD/authorized_keys"
+    done < "$AK"
 fi
+done
 chmod 600 /root/.ssh/authorized_keys 2>/dev/null
 
 echo "wifiup: joining ESSID '$ESSID' on eth0..."
@@ -135,9 +153,11 @@ if [ -z "$NTPSERVER" ]; then NTPSERVER=time.cloudflare.com; fi
 ) &
 echo "wifiup: NTP sync started ($NTPSERVER, log /tmp/ntp.log)"
 
-# Host keys: persist on SD card if writable, else /etc/dropbear.
+# Host keys: persist on NAND home preferred, SD fallback, else /etc/dropbear.
 KEYDIR=/etc/dropbear
-if grep -q " $SD " /proc/mounts 2>/dev/null; then
+if [ -n "$HOME_MNT" ]; then
+    mkdir -p "$HOME_MNT/dropbear" 2>/dev/null && KEYDIR="$HOME_MNT/dropbear"
+elif grep -q " $SD " /proc/mounts 2>/dev/null; then
     mkdir -p "$SD/dropbear" 2>/dev/null && KEYDIR="$SD/dropbear"
 fi
 for type in ed25519 rsa; do
@@ -152,11 +172,11 @@ sync 2>/dev/null
 if pidof dropbear >/dev/null 2>&1; then
     echo "wifiup: dropbear already running"
 else
-    # Key-only auth (password auth compiled out). -s/-g for clarity.
+    # Key auth + blank-password root fallback (-B, root shadow empty).
     dropbear -r "$KEYDIR/dropbear_ed25519_host_key" \
              -r "$KEYDIR/dropbear_rsa_host_key" \
-             -p 22 -E
-    echo "wifiup: dropbear sshd started (key-only login)"
+             -p 22 -E -B
+    echo "wifiup: dropbear sshd started (key + blank-password root)"
 fi
 
 # Reconnect watchdog: re-associate + DHCP if the link drops.

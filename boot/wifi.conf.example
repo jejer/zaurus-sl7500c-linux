@@ -1,4 +1,6 @@
-# Copy to wifi.conf on SD card root and edit.
+# Copy to wifi.conf on the NAND home partition (/mnt/nandhome,
+# persistent, preferred) or the SD card root, and edit.
 ESSID=yourssid
 WEPKEY=
+#RATE=5.5M
 #NTPSERVER=time.cloudflare.com

@@ -1,9 +1,14 @@
 # zaurus-sl7500c-linux
 
-Linux **7.3.1** on the Sharp Zaurus **SL-7500C** (PXA255 "Corgi",
-640x480, 64 MB RAM), booted from an SD card via kexecboot with a
-BusyBox initramfs. No NAND is ever written; installation is plain
-file copying to a FAT32 card.
+Linux **7.3.1** (current build **sl13**, hardware-verified
+2026-12-20) on the Sharp Zaurus **SL-7500C** (PXA255 "Corgi",
+640x480, 64 MB RAM) with a BusyBox RAM rootfs. It boots from NAND
+by default via the companion chainloader
+[zaurus-sl7500c-kexecboot](https://github.com/jejer/zaurus-sl7500c-kexecboot)
+(kernel + initramfs stored in the read-only NAND `root` JFFS2
+partition, persistent config in the writable NAND `home`
+partition — no SD card needed), or from an SD card as
+rescue/test path by plain file copying to a FAT card.
 
 ![yaft + tmux terminal on the SL-7500C](docs/screenshot.png)
 
@@ -15,15 +20,15 @@ file copying to a FAT32 card.
 | Keyboard (matrix, Fn symbol layer) | Working, full programmer symbols |
 | Touchscreen (ADS7846) | Working (raw, uncalibrated) |
 | SD card (SDHC) | Working |
-| NAND partitions | Visible **read-only**, never written |
+| NAND partitions | smf/root/Boot PROM **read-only** (masked in kernel); `home` (32 MiB JFFS2) writable for persistent config |
 | Audio (WM8731) | Playback working, `music` demo included |
 | Battery (MAX1111 + APM) | Working |
-| LEDs (charge amber, mail green) | Working: charge LED via sharpsl-charge (AC detected by MAX1111 ACIN voltage polling; the AC_IN GPIO never asserts on this unit), mail LED blinks on SD disk activity |
+| LEDs (charge amber, mail green) | Working: charge LED via sharpsl-charge (AC detected by MAX1111 ACIN voltage polling; the AC_IN GPIO never asserts on this unit), mail LED blinks on all I/O activity (SD, NAND, CF storage + WiFi) |
 | Reboot | Working: PXA watchdog hardware reset, green LED signals bootloader |
 | Backlight / volume Fn keys | Working |
 | WiFi (Symbol LA-4137 CF, orinoco) | Working, open/WEP only, **no WPA** |
 | Terminal (yaft + tmux + bash) | Working, 5 font sizes 80x30..40x15 |
-| SSH server + client (dropbear) | Working, key-only server |
+| SSH server + client (dropbear) | Working; keys from NAND home/SD `authorized_keys` (none baked in), plus blank-password root fallback (`-B`) — **LAN only, never port-forward 22** |
 | NTP (time.cloudflare.com) | Working, retries until synced |
 | Suspend/resume | Not done |
 | USB | Not a goal (no normal USB port) |
@@ -32,9 +37,10 @@ file copying to a FAT32 card.
 ## Layout
 
 - `kernel/patches/` — patch series against vanilla linux-7.3.1
-  (board restore, SPI SSP-claim fix, ASoC Corgi, read-only NAND,
-  orinoco backport from 5.10, w100fb + fb_mmap, corgi-lcd flicker
-  workaround, defconfig)
+  (board restore, SPI SSP-claim fix, ASoC Corgi, NAND, orinoco
+  backport from 5.10, w100fb + fb_mmap, corgi-lcd flicker
+  workaround, defconfig, LEDs + hardware reboot, AC voltage
+  fallback, NAND home writable + LED on all I/O)
 - `kernel/build-kernel.sh` — fetch tarball, apply patches, build zImage
 - `rootfs/overlay/` — initramfs overlay source (scripts and config only)
 - `rootfs/build-initramfs.sh`, `rootfs/initramfs-init.sh`
@@ -53,16 +59,27 @@ Rootfs: see `rootfs/README.md` for the static tool versions
 (BusyBox, dropbear, tmux, yaft, bash, nano, iproute2 ss,
 wireless-tools) and how the initramfs is assembled.
 
-## Install (file copy, no dd)
+## Install
 
-1. Format an SD card FAT32.
-2. Copy `boot/zImage`, `boot/initramfs.cpio.gz`, `boot/boot.cfg`
-   into a `boot/` directory on the card.
-3. Copy `wifi.conf.example` to `wifi.conf` on the card root and
-   edit ESSID (open network or WEP; the LA-4137 has no WPA).
-4. Put your SSH public key in `rootfs/overlay/root/.ssh/authorized_keys`
-   before building the initramfs (server is key-only).
-5. Boot with kexecboot already in NAND, select the DEBUG entry.
+NAND boot (default): flash the chainloader and a `root` JFFS2
+image containing `/boot/zImage` + `/boot/initramfs.cpio.gz` via
+the Sharp maintenance updater — see the
+[zaurus-sl7500c-kexecboot](https://github.com/jejer/zaurus-sl7500c-kexecboot)
+flashing guide (D+M .DBK backup first, FAT16 card, OK+Power).
+Persistent config lives on the NAND `home` partition
+(`/mnt/nandhome/wifi.conf`, `authorized_keys`, `dropbear/` host
+keys); the machine boots and joins WiFi with no SD card inserted.
+
+SD rescue/test boot (file copy, no dd):
+
+1. Format an SD card FAT.
+2. Copy `zImage`, `initramfs.cpio.gz`, `boot/boot.cfg` into a
+   `boot/` directory on the card.
+3. Copy `wifi.conf.example` to `wifi.conf` on NAND home or the
+   card root and edit ESSID (open network or WEP; the LA-4137
+   has no WPA). Optional SSH public keys go in `authorized_keys`
+   next to it — no keys are baked into the initramfs; without
+   them, root logs in with a blank password (LAN only).
 
 ## WiFi firmware
 

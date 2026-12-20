@@ -51,7 +51,7 @@ fi
 
 echo "Fn layer (printed): Fn+7=- Fn+8=_ Fn+9=+ Fn+0== Fn+Q=\` Fn+W=~"
 echo "          Fn+I={ Fn+O=} Fn+P=| Fn+J=[ Fn+K=] Fn+L=\\ Fn+BS=Del Fn+Tab=Caps"
-echo "--- uname (must show 7.3.1-sl8) ---"
+echo "--- uname (must show 7.3.1-sl13) ---"
 uname -a
 echo "--- dmesg dma/pxad/mmc/mci ---"
 dmesg 2>/dev/null | grep -iE "dma|pxad|mmc|mci|pxa2xx" | tail -n 30

@@ -36,6 +36,17 @@ BB_SIZE=$(echo "$LIST" | awk '$NF=="bin/busybox" && $1 ~ /^-/ {print $5}')
 [ "$BB_SIZE" -gt 2000000 ] || { echo "FAIL: bin/busybox too small: $BB_SIZE"; exit 1; }
 echo "$LIST" | grep -q 'bin/sh -> busybox' || { echo "FAIL: bin/sh symlink"; exit 1; }
 echo "$LIST" | grep -q 'dev/console' || { echo "FAIL: dev/console missing"; exit 1; }
+gzip -t "$OUT" || { echo "FAIL: gzip integrity"; exit 1; }
+for f in usr/share/music/zaurus-loop.wav bin/music bin/audiotest bin/wifiup usr/share/udhcpc/default.script usr/sbin/dropbearmulti; do
+    echo "$LIST" | awk -v f="$f" '$NF==f && $1 ~ /^-/ {found=1} END{exit !found}' || { echo "FAIL: $f missing/not regular"; exit 1; }
+done
+WAV_SIZE=$(echo "$LIST" | awk '$NF=="usr/share/music/zaurus-loop.wav" {print $5}')
+[ "$WAV_SIZE" -gt 1000000 ] || { echo "FAIL: wav too small: $WAV_SIZE"; exit 1; }
+for f in usr/bin/tail usr/bin/head usr/bin/which usr/bin/md5sum; do
+    echo "$LIST" | grep -q "$f -> ../../bin/busybox" || { echo "FAIL: $f symlink missing"; exit 1; }
+done
+echo "$LIST" | grep -q "root/.ssh/authorized_keys" && { echo "FAIL: builtin authorized_keys must not ship"; exit 1; }
+echo "initramfs contents OK: wav $WAV_SIZE bytes, tail/head/dropbearmulti present"
 ls -l "$OUT"
 sha256sum "$OUT"
 echo "initramfs OK: busybox $BB_SIZE bytes"
